@@ -1,0 +1,41 @@
+[package]
+name = "bilibili-mpv-client"
+version = "0.1.0"
+description = "第三方哔哩哔哩桌面客户端，mpv 内核 + 可切换补帧"
+authors = ["bilibili-mpv-client"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "bilibili_mpv_client_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-store = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "process", "fs"] }
+md-5 = "0.10"
+anyhow = "1"
+thiserror = "1"
+chrono = "0.4"
+once_cell = "1"
+log = "0.4"
+qrcode = { version = "0.14", default-features = false, features = ["image"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+base64 = "0.22"
+
+[features]
+# 默认无原生链接依赖，mpv 通过子进程 + JSON IPC 控制
+default = []
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+strip = true

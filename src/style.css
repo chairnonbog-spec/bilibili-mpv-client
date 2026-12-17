@@ -1,0 +1,49 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei",
+    "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color: #18191c;
+  /* 不透明背景；视频通过独立 child HWND 直接盖在播放器区域 */
+  background: #ffffff;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* 自定义滚动条，贴近 B 站风格 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #c9ccd0;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #a8acb1;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@layer components {
+  .bili-btn {
+    @apply inline-flex items-center justify-center gap-1 rounded-bili px-4 py-1.5 text-sm font-medium transition-colors;
+  }
+  .bili-btn-primary {
+    @apply bili-btn bg-bili-pink text-white hover:bg-bili-pink-hover;
+  }
+  .bili-btn-ghost {
+    @apply bili-btn border border-bili-line bg-white text-bili-text hover:border-bili-pink hover:text-bili-pink;
+  }
+}
