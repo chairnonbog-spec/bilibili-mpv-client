@@ -7,39 +7,36 @@ use serde::Deserialize;
 const API: &str = "https://api.bilibili.com";
 
 /// UP主信息（含 banner、粉丝数、签名等）
+///
+/// 序列化统一 camelCase，键名必须与 `src/types/index.ts` 的 `UserSpaceInfo` 一致
+/// （前端读 `follower/followingCount/videoCount/official`，不要随意 rename 成
+/// `fans/following/video/official_title`，否则页面恒显示 `--`）。
 #[derive(Debug, Clone, Deserialize, Default, serde::Serialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct UserSpaceInfo {
     pub mid: i64,
     pub uname: String,
     pub face: String,
     pub sign: String,
     pub banner: String,
-    #[serde(rename = "fans")]
     pub follower: String,
-    #[serde(rename = "following")]
     pub following_count: String,
     pub likes: String,
-    #[serde(rename = "video")]
     pub video_count: String,
     pub level: i64,
-    #[serde(rename = "official_title")]
     pub official: String,
 }
 
 /// 动态项（精简）
 #[derive(Debug, Clone, Deserialize, Default, serde::Serialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct DynamicItem {
     pub desc: String,
     pub like: String,
     pub reply: String,
-    #[serde(rename = "dynamic_id")]
     pub dynamic_id: String,
     pub videos: Vec<VideoCard>,
-    #[serde(rename = "pubdate")]
     pub pubdate_str: String,
-    #[serde(rename = "bvid")]
     pub bvid: String,
     pub title: String,
     pub pic: String,

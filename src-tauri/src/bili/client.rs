@@ -208,39 +208,60 @@ impl BiliClient {
     }
 
     /// 发起 WBI 签名的 POST 表单请求，返回已校验 code==0 的 data
+    ///
+    /// 命中 -352/-412 时刷新 WBI 密钥重新签名并重试一次（这两个码属于签名/风控前置拦截，
+    /// 重试不会产生重复业务操作）。
     pub async fn post_signed(
         &self,
         url: &str,
-        mut params: Vec<(String, String)>,
+        params: Vec<(String, String)>,
     ) -> AppResult<Value> {
         let creds = self.creds.read().await.clone();
         if creds.sessdata.is_empty() || creds.bili_jct.is_empty() {
             return Err(AppError::other("该操作需要登录后才能进行"));
         }
-        params.push(("csrf".into(), creds.bili_jct.clone()));
-        let (img_key, sub_key) = self.ensure_wbi_keys().await?;
-        let wts = chrono::Utc::now().timestamp();
-        let body = sign_query(params, &img_key, &sub_key, wts);
-
         let cookie = self.cookie_header(&creds).await;
-        let resp = self
-            .http
-            .post(url)
-            .header("Referer", "https://www.bilibili.com/")
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .header("Cookie", cookie)
-            .body(body)
-            .send()
-            .await?;
-        let json: Value = resp.json().await?;
-        let code = json["code"].as_i64().unwrap_or(-1);
-        if code != 0 {
+
+        for attempt in 0..2 {
+            // 每轮重新追加 csrf 并重新签名（wts/w_rid 必须是最新的）
+            let mut signed_params = params.clone();
+            signed_params.push(("csrf".into(), creds.bili_jct.clone()));
+            let (img_key, sub_key) = self.ensure_wbi_keys().await?;
+            let wts = chrono::Utc::now().timestamp();
+            let body = sign_query(signed_params, &img_key, &sub_key, wts);
+
+            let resp = self
+                .http
+                .post(url)
+                .header("Referer", "https://www.bilibili.com/")
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header("Cookie", cookie.clone())
+                .body(body)
+                .send()
+                .await?;
+            let json: Value = resp.json().await?;
+            let code = json["code"].as_i64().unwrap_or(-1);
+            if code == 0 {
+                return Ok(json["data"].clone());
+            }
+            if attempt == 0 && matches!(code, -352 | -412) {
+                eprintln!("[bili] POST {url} 返回 code={code}，刷新 WBI 密钥后重试一次");
+                self.invalidate_wbi_keys().await;
+                continue;
+            }
             return Err(AppError::Bili {
                 code,
                 message: json["message"].as_str().unwrap_or("操作失败").to_string(),
             });
         }
-        Ok(json["data"].clone())
+        unreachable!("retry 循环最多两轮，成功/失败均已 return")
+    }
+
+    /// 失效缓存的 WBI 密钥。
+    /// 遇到 -352（风控/校验失败）、-412（请求被拦截）等可能由密钥过期或签名引起的错误时调用，
+    /// 下一次请求会重新走 nav 接口获取最新 img_key/sub_key。
+    pub async fn invalidate_wbi_keys(&self) {
+        *self.wbi_keys.write().await = None;
     }
 
     /// 发起 GET 直接返回 bytes（用于图片代理等原始资源下载，带 Referer 头）
@@ -281,22 +302,33 @@ impl BiliClient {
         parts.join("; ")
     }
 
-    /// 发起 GET，可选 WBI 签名；返回已校验 code==0 的 data 字段
+    /// 发起 GET，可选 WBI 签名；返回已校验 code==0 的 data 字段。
+    ///
+    /// 签名请求若命中 -352/-412（WBI 风控/密钥失效），会清空缓存密钥重新签名并重试一次，
+    /// 避免密钥长期缓存后接口策略变化导致永久失败。
     pub async fn get(
         &self,
         path: &str,
         params: Vec<(String, String)>,
         signed: bool,
     ) -> AppResult<Value> {
-        let json = self.get_raw(path, params, signed).await?;
-        let code = json["code"].as_i64().unwrap_or(-1);
-        if code != 0 {
+        for attempt in 0..2 {
+            let json = self.get_raw(path, params.clone(), signed).await?;
+            let code = json["code"].as_i64().unwrap_or(-1);
+            if code == 0 {
+                return Ok(json["data"].clone());
+            }
+            if attempt == 0 && signed && matches!(code, -352 | -412) {
+                eprintln!("[bili] GET {path} 返回 code={code}，刷新 WBI 密钥后重试一次");
+                self.invalidate_wbi_keys().await;
+                continue;
+            }
             return Err(AppError::Bili {
                 code,
                 message: json["message"].as_str().unwrap_or("未知错误").to_string(),
             });
         }
-        Ok(json["data"].clone())
+        unreachable!("retry 循环最多两轮，成功/失败均已 return")
     }
 
     async fn get_raw(

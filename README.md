@@ -144,10 +144,13 @@ bilibili/
    git lfs install
    ```
 5. **mpv 运行时**：已通过 Git LFS 放在 `src-tauri/resources/mpv/`，正常 `git clone` + LFS 拉取即可获得 `libmpv-2.dll` 与 `mpv.exe`。
-   - 如果 LFS 对象没拉下来（文件是 130 字节左右的 pointer 文本），执行：
-     ```bash
-     git lfs pull
+   - 如果 LFS 对象没拉下来（文件是 130 字节左右的 pointer 文本，典型于未安装 git-lfs 的 Agent/CI 环境），**一键修复**：
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File scripts\setup-mpv.ps1
      ```
+     脚本会先尝试 `git lfs pull`，失败则从 GitHub Release `v0.1.0` 下载 `libmpv-2.dll` / `mpv.exe`（约 240MB，与 LFS 对象一致）到 `src-tauri/resources/mpv/`。
+   - 也可手动下载：<https://github.com/chairnonbog-spec/bilibili-mpv-client/releases/tag/v0.1.0>（Assets 里的 `libmpv-2.dll`、`mpv.exe`）。
+   - ⚠️ 不要使用网上来历不明的 `libmpv.zip`：曾出现过 26MB 的截断坏包（无 ZIP 中央目录，解压必失败）。以 Release 资产或 LFS 对象（`libmpv-2.dll` 126,313,984 字节、`mpv.exe` 约 119MB）为准。
 6. （可选）**VapourSynth + RIFE/SVP**：补帧功能需要，脚本在 `src-tauri/resources/vs/`，依赖可在「设置」页点下载，或参考 `lib.rs` 中 `check_interp_deps` / `open_interp_download` 的路径逻辑手动放置。
 
 ---
@@ -360,7 +363,15 @@ B 站 CDN（`i0.hdslb.com` 等）对没有 `Referer: https://www.bilibili.com/` 
 
 **代码卫生**
 
-- `src-tauri/src/mpv_embed/mod.rs:1159` 有一个 `unused_mut` warning（`let mut m = self.mpv_hwnd.lock()...` 去掉 `mut` 即可，注意确认没有通过它调用 `&mut` 方法）。
+- ~~`mpv_embed/mod.rs` 的 `unused_mut` warning~~ 已修复（2026-12-17）。
+
+**已加固（2026-12-17，来自外部代码审计）**
+
+- [x] `data.json` / `download_index.json` 改为「临时文件 + rename」原子写入；JSON 解析失败时坏文件备份为 `*.corrupt-<unix_ts>` 而不是静默清空（`src-tauri/src/store_util.rs`）。
+- [x] UP 空间信息 / 动态的 serde 结构统一 `rename_all = "camelCase"`，修复粉丝数、关注数、视频数、认证、动态 id/时间在前端恒为空的字段错位。
+- [x] 离线下载改为 `resp.chunk()` 分块流式写盘（不再整条 `bytes()` 进内存），并按 ~200ms 节流更新已下载字节 + 推送 `download://progress`，修复进度条恒 0。
+- [x] WBI 密钥遇到 `-352/-412` 时自动失效重取并重试一次（GET 与 POST 签名请求均覆盖）。
+- [x] 无 Git LFS 环境可用 `scripts/setup-mpv.ps1` 从 Release 拉取 mpv 运行时。
 
 ---
 

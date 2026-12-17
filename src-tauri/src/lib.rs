@@ -4,6 +4,7 @@ pub mod error;
 pub mod mpv;
 pub mod mpv_embed;
 pub mod settings;
+mod store_util;
 
 use bili::client::BiliClient;
 use bili::models::{

@@ -84,12 +84,10 @@ impl DownloadManager {
         let download_dir = app_data_dir.join("downloads");
         std::fs::create_dir_all(&download_dir).ok();
         let index_path = app_data_dir.join("download_index.json");
-        let items = if index_path.exists() {
-            let txt = std::fs::read_to_string(&index_path).unwrap_or_default();
-            serde_json::from_str::<HashMap<String, DownloadItem>>(&txt).unwrap_or_default()
-        } else {
-            HashMap::new()
-        };
+        // 损坏的索引会被备份为 download_index.json.corrupt-<ts>，不会静默清空
+        let items =
+            crate::store_util::read_json_or_backup::<HashMap<String, DownloadItem>>(&index_path)
+                .unwrap_or_default();
         Self {
             index_path,
             download_dir,
@@ -100,8 +98,9 @@ impl DownloadManager {
 
     async fn flush_index(&self) {
         let items = self.items.read().await;
-        if let Ok(txt) = serde_json::to_string_pretty(&*items) {
-            let _ = std::fs::write(&self.index_path, txt);
+        // 原子替换，避免下载过程中被杀进程导致索引截断
+        if let Err(e) = crate::store_util::atomic_write_json(&self.index_path, &*items) {
+            eprintln!("[download] 索引写入失败: {e}");
         }
     }
 
@@ -253,12 +252,28 @@ async fn do_download(
     mgr.flush_index().await;
 
     let (v_result, a_result) = tokio::join!(
-        download_stream(client, video_url, video_path),
-        download_stream(client, audio_url, audio_path),
+        download_stream(
+            client,
+            video_url,
+            video_path,
+            id,
+            StreamKind::Video,
+            mgr,
+            app
+        ),
+        download_stream(
+            client,
+            audio_url,
+            audio_path,
+            id,
+            StreamKind::Audio,
+            mgr,
+            app
+        ),
     );
 
     match (v_result, a_result) {
-        (Ok((v_size, _)), Ok((a_size, _))) => {
+        (Ok(v_size), Ok(a_size)) => {
             {
                 let mut items = mgr.items.write().await;
                 if let Some(it) = items.get_mut(id) {
@@ -289,11 +304,25 @@ async fn do_download(
     }
 }
 
+#[derive(Clone, Copy)]
+enum StreamKind {
+    Video,
+    Audio,
+}
+
+/// 流式下载单条 DASH 流：
+/// - 用 `resp.chunk()` 分块读取并经 BufWriter 写盘，不再 `resp.bytes()` 整条入内存（避免大视频 OOM）；
+/// - 下载前写入 content-length 作为进度分母，下载中按 ~200ms 节流更新已下载字节并推送
+///   `download://progress` 事件（修复进度条恒为 0）。
 async fn download_stream(
     client: &reqwest::Client,
     url: &str,
     path: &Path,
-) -> Result<(u64, ()), String> {
+    id: &str,
+    kind: StreamKind,
+    mgr: &DownloadManager,
+    app: &tauri::AppHandle,
+) -> Result<u64, String> {
     use tokio::io::AsyncWriteExt;
 
     let resp = client
@@ -308,20 +337,91 @@ async fn download_stream(
     }
 
     let total = resp.content_length().unwrap_or(0);
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("下载失败: {e}"))?;
 
-    let mut file = tokio::fs::File::create(path)
-        .await
-        .map_err(|e| format!("创建文件失败: {e}"))?;
-    file.write_all(&bytes)
-        .await
-        .map_err(|e| format!("写文件失败: {e}"))?;
-    file.flush().await.ok();
+    // 先把总大小写入条目，前端进度条立刻有分母
+    {
+        let mut items = mgr.items.write().await;
+        if let Some(it) = items.get_mut(id) {
+            match kind {
+                StreamKind::Video => {
+                    it.video_size = total;
+                    it.video_downloaded = 0;
+                }
+                StreamKind::Audio => {
+                    it.audio_size = total;
+                    it.audio_downloaded = 0;
+                }
+            }
+            it.total_size = it.video_size + it.audio_size;
+        }
+    }
+    emit_progress(app, id, mgr).await;
 
-    Ok((total.max(bytes.len() as u64), ()))
+    let mut file = tokio::io::BufWriter::new(
+        tokio::fs::File::create(path)
+            .await
+            .map_err(|e| format!("创建文件失败: {e}"))?,
+    );
+
+    let mut downloaded: u64 = 0;
+    let mut last_emit = std::time::Instant::now();
+    let emit_interval = std::time::Duration::from_millis(200);
+    let mut resp = resp;
+
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("读取响应流失败: {e}"))?
+    {
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| format!("写文件失败: {e}"))?;
+        downloaded += chunk.len() as u64;
+
+        // 节流：约每 200ms 更新一次内存条目并向前端推事件，避免每 chunk 加锁/emit
+        if last_emit.elapsed() >= emit_interval {
+            last_emit = std::time::Instant::now();
+            {
+                let mut items = mgr.items.write().await;
+                if let Some(it) = items.get_mut(id) {
+                    match kind {
+                        StreamKind::Video => it.video_downloaded = downloaded,
+                        StreamKind::Audio => it.audio_downloaded = downloaded,
+                    }
+                }
+            }
+            emit_progress(app, id, mgr).await;
+        }
+    }
+
+    file.flush()
+        .await
+        .map_err(|e| format!("flush 文件失败: {e}"))?;
+
+    // 以实际写盘字节为准（content-length 可能缺失）
+    {
+        let mut items = mgr.items.write().await;
+        if let Some(it) = items.get_mut(id) {
+            match kind {
+                StreamKind::Video => {
+                    it.video_downloaded = downloaded;
+                    if it.video_size == 0 {
+                        it.video_size = downloaded;
+                    }
+                }
+                StreamKind::Audio => {
+                    it.audio_downloaded = downloaded;
+                    if it.audio_size == 0 {
+                        it.audio_size = downloaded;
+                    }
+                }
+            }
+            it.total_size = it.video_size + it.audio_size;
+        }
+    }
+    emit_progress(app, id, mgr).await;
+
+    Ok(downloaded)
 }
 
 async fn emit_progress(app: &tauri::AppHandle, id: &str, mgr: &DownloadManager) {

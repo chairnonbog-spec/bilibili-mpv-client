@@ -80,12 +80,9 @@ impl Store {
     pub fn load(app_data_dir: &std::path::Path) -> AppResult<Self> {
         std::fs::create_dir_all(app_data_dir)?;
         let path = app_data_dir.join("data.json");
-        let persisted = if path.exists() {
-            let txt = std::fs::read_to_string(&path)?;
-            serde_json::from_str::<Persisted>(&txt).unwrap_or_default()
-        } else {
-            Persisted::default()
-        };
+        // 解析失败会把坏文件备份成 data.json.corrupt-<ts> 并返回默认值，
+        // 不会静默丢弃登录态（下次保存走原子写，也不会写坏原文件）。
+        let persisted = crate::store_util::read_json_or_backup::<Persisted>(&path)?;
         Ok(Self {
             path,
             settings: RwLock::new(persisted.settings),
@@ -108,8 +105,8 @@ impl Store {
             progress: progress.clone(),
             watch_later: watch_later.to_vec(),
         };
-        let txt = serde_json::to_string_pretty(&data)?;
-        std::fs::write(&self.path, txt)?;
+        // 临时文件 + rename 原子替换，断电不会产生截断的 data.json
+        crate::store_util::atomic_write_json(&self.path, &data)?;
         Ok(())
     }
 

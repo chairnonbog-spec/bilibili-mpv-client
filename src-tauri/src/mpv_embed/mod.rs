@@ -1156,7 +1156,7 @@ impl MpvEmbedController {
         let prev = MPV_PREV_WNDPROC.swap(0, std::sync::atomic::Ordering::SeqCst);
         let mut render_hwnd: isize = 0;
         if prev != 0 {
-            let mut m = self.mpv_hwnd.lock().unwrap();
+            let m = self.mpv_hwnd.lock().unwrap();
             if *m != 0 {
                 render_hwnd = *m;
                 unsafe { SetWindowLongPtrW(render_hwnd, GWL_WNDPROC, prev); }
