@@ -13,16 +13,19 @@ Thumbs.db
 .vscode/
 .idea/
 
-# 本地补帧依赖与 mpv（体积大，不入库）
-src-tauri/resources/mpv/
+# 本地补帧 Python 环境（体积大，不入库；vapoursynth 运行时需另行安装）
 src-tauri/resources/vapoursynth/
 
-# 打包产物（根目录安装包备份）
+# 打包产物（安装包/可执行文件默认不入库）
 *.exe
 *.msi
 *.dmg
 *.AppImage
 发布包/
+
+# 例外：mpv 运行时通过 Git LFS 入库（libmpv-2.dll / mpv.exe）
+!src-tauri/resources/mpv/
+!src-tauri/resources/mpv/**
 
 # Trae 内部缓存
 .trae/
